@@ -32,6 +32,15 @@ namespace ED{
    bath_irrep : if true, the labels in 'gen', for the bath section, are irrep labels for each bath instead of permutations of bath labels
    */
   void new_model(const string &name, const size_t n_sites, const size_t n_bath, const vector<vector<int>> &gen, bool bath_irrep);
+
+  /**
+   Dimension of the Hilbert space of a model in a given sector
+   name : name of the model
+   sec : sector string (e.g. "R0:N4:S0")
+   exact : if true, builds the basis (with the symmetry group taken into account) and returns its exact dimension;
+   otherwise, returns the dimension of the sector without symmetries, divided by the order of the group
+   */
+  uint64_t Hilbert_space_dimension(const string &name, const string &sec, bool exact);
   
   
   

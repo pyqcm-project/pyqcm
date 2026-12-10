@@ -214,6 +214,13 @@ inline void register_qcm_ED(nb::module_ &m) {
         "name"_a, "n_sites"_a, "n_bath"_a, "generators"_a = nb::none(),
         "bath_irrep"_a = 0, "initiates a new model (no operators yet)");
 
+  m.def("Hilbert_space_dimension",
+        [](const std::string &name, const std::string &sec, int exact) {
+          return ED::Hilbert_space_dimension(name, sec, (bool)exact);
+        },
+        "name"_a, "sec"_a, "exact"_a = 0,
+        "dimension of the Hilbert space of a model in a given sector");
+
   m.def("new_model_instanceC",
         [](const std::string &name, nb::object val, const std::string &sec,
            int label) {

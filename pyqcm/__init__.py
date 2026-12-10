@@ -300,6 +300,17 @@ class cluster_model:
         return qcm.matrix_elements(self.name, op)
 
     # -----------------------------------------------------------------------------------------------
+    def Hilbert_space_dimension(self, sec, exact=False):
+        """returns the dimension of the Hilbert space of the cluster model in a given sector
+
+        :param str sec: sector string (e.g. 'R0:N4:S0'), in the same format as in :func:`~pyqcm.lattice_model.set_target_sectors`
+        :param bool exact: if True, the basis of the sector is constructed, taking into account the symmetry group, and its exact dimension is returned (the basis is then kept in memory for later use by the solver). If False, the dimension of the sector without taking the symmetry group into account is divided by the order of the group (a rough estimate, cheap to compute).
+        :returns int: the dimension of the Hilbert space sector
+
+        """
+        return qcm.Hilbert_space_dimension(self.name, sec, exact)
+
+    # -----------------------------------------------------------------------------------------------
     def new_model_instance(self, values, sec, label=0):
         """Initiates a new instance of the cluster model
 
@@ -1770,17 +1781,7 @@ class model_instance:
         GS = qcm.ground_state(self.label)
 
         for s in range(self.model.nsys):
-            ave = self.cluster_averages(s)
-            for x in ave:
-                if "@" in x:
-                    continue
-                self.props["{:s}_{:d}_ave".format(x, s + 1)] = ave[x][0]
-            if var:
-                for x in ave:
-                    if "@" in x:
-                        continue
-                    self.props["{:s}_{:d}_var".format(x, s + 1)] = ave[x][1]
-
+            self.cluster_averages(s, var=var)  # also stores the averages in self.props
             self.props["E0_{:d}".format(s + 1)] = GS[s][0]
             self.props["sector_{:d}".format(s + 1)] = GS[s][1]
             self.props["n_{:d}".format(s + 1)] = self.Green_function_density(s)
@@ -1792,11 +1793,15 @@ class model_instance:
         return GS
 
     # -----------------------------------------------------------------------------------------------
-    def cluster_averages(self, sys=0, pr=False):
+    def cluster_averages(self, sys=0, pr=False, var=False):
         """
         Computes the average and variance of all operators of the cluster model in the cluster ground state.
+        The averages are also stored in the instance's properties (hence written by write_summary())
+        as '<op>_<sys>_ave' (and the variances as '<op>_<sys>_var' if var is True), sys starting at 1.
 
         :param int sys: label of the system
+        :param bool pr: if True, prints the result on the screen
+        :param bool var: if True, also stores the variances in the instance's properties
         :returns: a dict str : (float, float) with the averages and variances as a function of operator name
 
         """
@@ -1806,6 +1811,13 @@ class model_instance:
         res = [key for key, val in ave.items() if s in key]
         for x in res:
             ave[x[0 : -len(s)]] = ave[x]
+
+        for x in ave:
+            if "@" in x:
+                continue
+            self.props["{:s}_{:d}_ave".format(x, sys + 1)] = ave[x][0]
+            if var:
+                self.props["{:s}_{:d}_var".format(x, sys + 1)] = ave[x][1]
 
         if pr:
             print(
@@ -2587,6 +2599,34 @@ def set_global_parameter(name, value=None):
         return qcm.set_global_parameter(name)
     else:
         return qcm.set_global_parameter(name, value)
+
+
+# ---------------------------------------------------------------------------------------------------
+def Hilbert_space_dimension(L, N=None, S=None):
+    """
+    Dimension of a Hilbert space sector of L orbitals (each with spin up and down), without symmetry.
+
+    :param int L: number of orbitals (cluster sites + bath orbitals)
+    :param int N: number of particles; None if the particle number is not conserved
+    :param int S: spin projection, as in sector strings, i.e. S = N_up - N_down = 2 S_z; None if not conserved
+    :returns int: the dimension of the sector. If neither N nor S is conserved, only the parity of the particle number is, and the dimension of one parity sector (2^(2L-1)) is returned.
+
+    """
+    from math import comb as _comb
+
+    def comb(n, k):
+        return _comb(n, k) if 0 <= k <= n else 0
+
+    if N is not None and S is not None:
+        if (N + S) % 2:
+            raise ValueError("N={:d} and S={:d} must have the same parity".format(N, S))
+        return comb(L, (N + S) // 2) * comb(L, (N - S) // 2)
+    elif N is not None:
+        return comb(2 * L, N)
+    elif S is not None:
+        return comb(2 * L, L + S)  # = sum over N_up of C(L, N_up) C(L, N_up - S)
+    else:
+        return 2 ** (2 * L - 1)
 
 
 # ---------------------------------------------------------------------------------------------------

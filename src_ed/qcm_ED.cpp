@@ -57,6 +57,38 @@ namespace ED{
     if(max_gap < MIN_GAP) max_gap = MIN_GAP;
   }
   
+  // exact binomial coefficient C(n,k) (n <= 64)
+  static uint64_t binomial64(int n, int k){
+    if(k < 0 || k > n) return 0;
+    if(k > n-k) k = n-k;
+    unsigned __int128 c = 1;
+    for(int i=1; i<=k; i++) c = c*(n-k+i)/i;
+    return (uint64_t)c;
+  }
+
+  uint64_t Hilbert_space_dimension(const string &name, const string &sec_str, bool exact)
+  {
+    if(models.find(name) == models.end()) qcm_ED_throw("The model "+name+" is not defined. Check spelling.");
+    shared_ptr<model> M = models.at(name);
+    sector sec(sec_str);
+    if(sec.irrep >= (size_t)M->group->g)
+      qcm_ED_throw("irreducible representation label "+to_string(sec.irrep)+" in sector "+sec_str+" exceeds the number of representations ("+to_string(M->group->g)+")");
+    if(exact) return M->provide_basis(sec)->dim;
+
+    int L = (int)M->n_orb;
+    uint64_t total;
+    bool N_cons = (sec.N != sector::odd && sec.N != sector::even);
+    bool S_cons = (sec.S != sector::odd && sec.S != sector::even);
+    if(N_cons && S_cons){
+      if((sec.N + sec.S)%2) return 0;
+      total = binomial64(L, (sec.N+sec.S)/2) * binomial64(L, (sec.N-sec.S)/2);
+    }
+    else if(N_cons) total = binomial64(2*L, sec.N); // spin not conserved
+    else if(S_cons) total = binomial64(2*L, L+sec.S); // particle number not conserved: sum_k C(L,k)C(L,k-S)
+    else total = ((uint64_t)1) << (2*L-1); // only the parity of N is conserved
+    return total/M->group->g;
+  }
+
   void check_instance(int label){
     if(model_instances.find(label) == model_instances.end()) 
     qcm_ED_throw("The cluster instance label "+to_string(label)+" is out of range.");
