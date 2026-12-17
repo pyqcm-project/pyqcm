@@ -119,6 +119,16 @@ def Emery_operators(model, AF=False):
     if AF:
         model.density_wave('M','Z',(1,1,0))
 
+def Hubbard_simple():
+
+    CM = system_2x2_C2v('A1A1A2A2B1B1B2B2')
+    clus_Cu = pyqcm.cluster(CM, [[0,0,0],[1,0,0],[0,1,0],[1,1,0]],[0,0,0])
+
+    model = pyqcm.lattice_model("Hubbard_C2v",clus_Cu,[[2,0,0],[0,2,0]])
+    sq_lattice_operators(model)
+
+    return model
+
 def Emery_simple():
 
     CM = system_2x2_C2v('A1A1B1B1B2B2A2A2')

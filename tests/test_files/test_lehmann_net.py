@@ -1,6 +1,6 @@
 # Test file
-# Goal : neural-network surrogate of the ED of a cluster model (pyqcm.lehmann_net), learned in the basis
-#        of symmetric orbitals: data generation, short training, save/load round trip, isometry of the
+# Goal : neural-network surrogate of the ED of a cluster model (pyqcm.lehmann_net), which learns the
+#        self-energy (causal by construction) in the basis of symmetric orbitals: data generation, short training, save/load round trip, isometry of the
 #        amplitudes, comparison with ED, and replacement of the ED by the network in lattice model
 #        instances (pyqcm.set_surrogate / qcm.set_qmatrix), including the fallback on ED outside the
 #        training domain. Also checks that injecting the exact ED Lehmann representation into a lattice
@@ -70,6 +70,9 @@ for w, V in up:
 zz = np.array([0.5j, 1.0 + 0.1j])
 assert np.abs(S.Green_function(v, zz) - S2.Green_function(v, zz)).max() < 1e-12, 'save/load round trip failed'
 assert abs(S.predict_energy(v) - S2.predict_energy(v)) < 1e-12
+wr = np.linspace(-8, 8, 801) + 1e-3j
+ImS = [np.linalg.eigvalsh((x - x.conj().T)/2j).max() for x in S2.self_energy(v, wr)]
+assert max(ImS) < 1e-12, 'the self-energy of the network is not causal'
 *_, err, E_ED, E_net = S2.compare(v, trace=True, file='test_lehmann_net.pdf')
 print(f'relative error on the real axis after a short training: {err:.2e}; E0: ED {E_ED:.4f}, network {E_net:.4f}')
 
@@ -83,6 +86,8 @@ w, V = blocks_to_site(up, S2.T)
 assert np.abs(I.cluster_Green_function(z) - lehmann_np(w, V, z)[0]).max() < 1e-12, 'injected Green function'
 assert abs(I.ground_state()[0][0] - E) < 1e-12, 'injected ground state energy'
 I.CPT_Green_function(z, k)
+Sig_net = S2.self_energy({'U': 4.3, 'mu': 2.1}, np.array([z]))[0]
+assert np.abs(I.cluster_self_energy(z) - Sig_net).max() < 1e-10, 'self-energy of the injected instance'
 print('averages with the network:', I.averages(pr=False))
 model.set_parameter('U', 9.0)  # outside the training box: fallback on ED
 I = pyqcm.model_instance(model)
