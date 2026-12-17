@@ -107,21 +107,23 @@ template<typename HilbertField>
 void Q_matrix<HilbertField>::append(Q_matrix &q)
 {
   if(q.M==0) return;
-  M += q.M;
-  if(e.size()>0){
-    QCM_ASSERT(L == q.L);
-    vector<double> e_temp = e;
-    matrix<HilbertField> v_temp(v);
-    v.concatenate(v_temp, q.v);
-    e.resize(e_temp.size()+q.e.size());
-    copy(&e_temp[0],&e_temp[0]+e_temp.size(),&e[0]);
-    copy(&q.e[0],&q.e[0]+q.e.size(),&e[e_temp.size()]);
-  }
-  else{
+  if(M==0){
     L = q.L;
-    v = q.v;
+    M = q.M;
     e = q.e;
+    v.set_size(L, M);
+    copy(&q.v.v[0], &q.v.v[0]+L*M, &v.v[0]);
+    return;
   }
+  QCM_ASSERT(L == q.L);
+  // only the first L*M elements of the storage are meaningful (the matrix may have extra columns)
+  matrix<HilbertField> v_new(L, M+q.M);
+  copy(&v.v[0], &v.v[0]+L*M, &v_new.v[0]);
+  copy(&q.v.v[0], &q.v.v[0]+L*q.M, &v_new.v[L*M]);
+  v = v_new;
+  e.resize(M);
+  e.insert(e.end(), q.e.begin(), q.e.begin()+q.M);
+  M += q.M;
 }
 
 
@@ -220,6 +222,7 @@ void Q_matrix<HilbertField>::streamline(bool verb)
   e.resize(M);
   v.v = v2.v;
   v.v.resize(M*L);
+  v.c = M; // keeps the matrix dimensions consistent with its storage (otherwise append() misplaces columns)
 }
 
 

@@ -32,6 +32,15 @@ namespace ED{
    bath_irrep : if true, the labels in 'gen', for the bath section, are irrep labels for each bath instead of permutations of bath labels
    */
   void new_model(const string &name, const size_t n_sites, const size_t n_bath, const vector<vector<int>> &gen, bool bath_irrep);
+
+  /**
+   Dimension of the Hilbert space of a model in a given sector
+   name : name of the model
+   sec : sector string (e.g. "R0:N4:S0")
+   exact : if true, builds the basis (with the symmetry group taken into account) and returns its exact dimension;
+   otherwise, returns the dimension of the sector without symmetries, divided by the order of the group
+   */
+  uint64_t Hilbert_space_dimension(const string &name, const string &sec, bool exact);
   
   
   
@@ -297,6 +306,27 @@ namespace ED{
    label : label of the model instance (in case there are many)
    */
   pair<vector<double>, vector<complex<double>>> qmatrix(bool spin_down, const size_t label);
+
+
+  /**
+   returns the Lehmann representation of the Green function in the basis of symmetric orbitals:
+   for each irreducible representation r, the poles and the amplitudes (column-ordered matrix
+   of dimension n_mixed*site_irrep_dim[r] x number of poles)
+   */
+  vector<pair<vector<double>, vector<complex<double>>>> qmatrix_blocks(bool spin_down, const size_t label);
+
+  /**
+   sets the Lehmann representation of the Green function of an instance (in the basis of symmetric
+   orbitals, same format as qmatrix_blocks()) and its ground state energy, instead of solving it by ED
+   */
+  void set_qmatrix(const size_t label, double energy, const vector<pair<vector<double>, vector<complex<double>>>>& Q,
+    const vector<pair<vector<double>, vector<complex<double>>>>& Q_down, const string& sec);
+
+  /**
+   returns the matrix S (row-ordered n_sites x n_sites, rows = symmetric orbitals, columns = sites) that
+   transforms symmetric orbitals into site orbitals, the number of symmetric orbitals in each irrep and n_mixed
+   */
+  tuple<vector<complex<double>>, vector<int>, int> symmetry_basis(const size_t label);
 
 
   /**

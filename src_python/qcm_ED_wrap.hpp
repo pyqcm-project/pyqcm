@@ -214,6 +214,13 @@ inline void register_qcm_ED(nb::module_ &m) {
         "name"_a, "n_sites"_a, "n_bath"_a, "generators"_a = nb::none(),
         "bath_irrep"_a = 0, "initiates a new model (no operators yet)");
 
+  m.def("Hilbert_space_dimension",
+        [](const std::string &name, const std::string &sec, int exact) {
+          return ED::Hilbert_space_dimension(name, sec, (bool)exact);
+        },
+        "name"_a, "sec"_a, "exact"_a = 0,
+        "dimension of the Hilbert space of a model in a given sector");
+
   m.def("new_model_instanceC",
         [](const std::string &name, nb::object val, const std::string &sec,
            int label) {
@@ -328,6 +335,47 @@ inline void register_qcm_ED(nb::module_ &m) {
         },
         "label"_a = 0,
         "Lehmann representation of the Green function: (eigenvalues, MxL matrix)");
+
+  m.def("qmatrix_blocks",
+        [](int label, bool spin_down) {
+          auto Q = ED::qmatrix_blocks(spin_down, (size_t)label);
+          nb::list out;
+          for (auto &x : Q) {
+            size_t M = x.first.size();
+            size_t L = M ? x.second.size() / M : 0;
+            out.append(nb::make_tuple(nb_array_<double>(x.first.data(), {M}),
+                                      nb_array_<complex<double>>(x.second.data(), {M, L})));
+          }
+          return out;
+        },
+        "label"_a = 0, "spin_down"_a = false,
+        "Lehmann representation of the Green function in the basis of symmetric orbitals: list, "
+        "for each irreducible representation, of (poles (M,), amplitudes (M, L_r))");
+
+  m.def("set_qmatrix",
+        [](int label, double energy,
+           const vector<pair<vector<double>, vector<complex<double>>>> &Q,
+           const vector<pair<vector<double>, vector<complex<double>>>> &Q_down,
+           const std::string &sector) {
+          ED::set_qmatrix((size_t)label, energy, Q, Q_down, sector);
+        },
+        "label"_a, "energy"_a, "Q"_a,
+        "Q_down"_a = vector<pair<vector<double>, vector<complex<double>>>>(), "sector"_a = "",
+        "sets the Lehmann representation of the Green function (in the basis of symmetric orbitals, "
+        "same format as qmatrix_blocks(), amplitudes flattened) and the ground state energy of an "
+        "instance, instead of solving it by ED");
+
+  m.def("symmetry_basis",
+        [](int label) {
+          auto r = ED::symmetry_basis((size_t)label);
+          size_t n = 0;
+          for (auto d : get<1>(r)) n += d;
+          return nb::make_tuple(nb_array_<complex<double>>(get<0>(r).data(), {n, n}),
+                                get<1>(r), get<2>(r));
+        },
+        "label"_a = 0,
+        "(S, dims, n_mixed): S[i,a] transforms symmetric orbital i into site orbitals a; dims[r]: number "
+        "of symmetric orbitals in irrep r");
 
   m.def("hybridization",
         [](bool spin_down, int label) {

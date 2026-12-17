@@ -57,6 +57,38 @@ namespace ED{
     if(max_gap < MIN_GAP) max_gap = MIN_GAP;
   }
   
+  // exact binomial coefficient C(n,k) (n <= 64)
+  static uint64_t binomial64(int n, int k){
+    if(k < 0 || k > n) return 0;
+    if(k > n-k) k = n-k;
+    unsigned __int128 c = 1;
+    for(int i=1; i<=k; i++) c = c*(n-k+i)/i;
+    return (uint64_t)c;
+  }
+
+  uint64_t Hilbert_space_dimension(const string &name, const string &sec_str, bool exact)
+  {
+    if(models.find(name) == models.end()) qcm_ED_throw("The model "+name+" is not defined. Check spelling.");
+    shared_ptr<model> M = models.at(name);
+    sector sec(sec_str);
+    if(sec.irrep >= (size_t)M->group->g)
+      qcm_ED_throw("irreducible representation label "+to_string(sec.irrep)+" in sector "+sec_str+" exceeds the number of representations ("+to_string(M->group->g)+")");
+    if(exact) return M->provide_basis(sec)->dim;
+
+    int L = (int)M->n_orb;
+    uint64_t total;
+    bool N_cons = (sec.N != sector::odd && sec.N != sector::even);
+    bool S_cons = (sec.S != sector::odd && sec.S != sector::even);
+    if(N_cons && S_cons){
+      if((sec.N + sec.S)%2) return 0;
+      total = binomial64(L, (sec.N+sec.S)/2) * binomial64(L, (sec.N-sec.S)/2);
+    }
+    else if(N_cons) total = binomial64(2*L, sec.N); // spin not conserved
+    else if(S_cons) total = binomial64(2*L, L+sec.S); // particle number not conserved: sum_k C(L,k)C(L,k-S)
+    else total = ((uint64_t)1) << (2*L-1); // only the parity of N is conserved
+    return total/M->group->g;
+  }
+
   void check_instance(int label){
     if(model_instances.find(label) == model_instances.end()) 
     qcm_ED_throw("The cluster instance label "+to_string(label)+" is out of range.");
@@ -98,8 +130,22 @@ namespace ED{
   }
 
 
-  void new_operator(const string &model_name, const string &_name, const string &_type, const vector<matrix_element<double>> &elements)
+  /**
+   removes the matrix elements with zero amplitude from a list
+   */
+  template<typename T>
+  vector<matrix_element<T>> nonzero_elements(const vector<matrix_element<T>> &elements)
   {
+    vector<matrix_element<T>> out;
+    out.reserve(elements.size());
+    for(auto& x : elements) if(x.v != T(0)) out.push_back(x);
+    return out;
+  }
+
+
+  void new_operator(const string &model_name, const string &_name, const string &_type, const vector<matrix_element<double>> &all_elements)
+  {
+    auto elements = nonzero_elements(all_elements);
     if(!elements.size()) return;
     if(models.find(model_name) == models.end())
       qcm_ED_throw("The model "+model_name+" is not defined. Check spelling.");
@@ -113,8 +159,9 @@ namespace ED{
   }
   
   
-  void new_operator(const string &model_name, const string &_name, const string &_type, const vector<matrix_element<Complex>> &elements)
+  void new_operator(const string &model_name, const string &_name, const string &_type, const vector<matrix_element<Complex>> &all_elements)
   {
+    auto elements = nonzero_elements(all_elements);
     if(!elements.size()) return;
     if(models.find(model_name) == models.end()) qcm_ED_throw("The model "+model_name+" is not defined. Check spelling.");
     shared_ptr<model> M = models.at(model_name);
@@ -143,15 +190,16 @@ namespace ED{
 
 
   template<typename T>
-  string update_operator_templ(const string &model_name, const string &_name, const vector<matrix_element<T>> &elements)
+  string update_operator_templ(const string &model_name, const string &_name, const vector<matrix_element<T>> &all_elements)
   {
+    auto elements = nonzero_elements(all_elements);
     if(models.find(model_name) == models.end())
       qcm_ED_throw("The model "+model_name+" is not defined. Check spelling.");
     shared_ptr<model> M = models.at(model_name);
     if(M->term.find(_name) == M->term.end())
       qcm_ED_throw("operator "+_name+" is not defined in model "+model_name+" and cannot be updated.");
     if(!elements.size())
-      qcm_ED_throw("the new list of matrix elements of operator "+_name+" is empty");
+      qcm_ED_throw("the new list of nonzero matrix elements of operator "+_name+" is empty");
     shared_ptr<Hermitian_operator> old_op = M->term.at(_name);
     string typ = operator_type(*old_op);
 
@@ -490,6 +538,84 @@ namespace ED{
   }
 
   
+  template<typename HilbertField>
+  vector<pair<vector<double>, vector<complex<double>>>> qmatrix_blocks_T(model_instance<HilbertField>& I, bool spin_down)
+  {
+    auto Q = I.qmatrix_blocks(spin_down);
+    vector<pair<vector<double>, vector<complex<double>>>> out(Q.size());
+    for(size_t r=0; r<Q.size(); r++){
+      size_t M = Q[r].e.size();
+      size_t L = Q[r].L;
+      if(M and (Q[r].v.r != L or Q[r].v.c < M))
+        qcm_ED_throw("qmatrix_blocks(): inconsistent dimensions in block " + to_string(r) + ": L = " + to_string(L)
+          + ", M = " + to_string(M) + ", v is " + to_string(Q[r].v.r) + " x " + to_string(Q[r].v.c));
+      vector<complex<double>> v(M*L);
+      for(size_t j=0; j<M; j++) for(size_t i=0; i<L; i++) v[i+j*L] = Q[r].v(i,j);
+      out[r] = {Q[r].e, v};
+    }
+    return out;
+  }
+
+  vector<pair<vector<double>, vector<complex<double>>>> qmatrix_blocks(bool spin_down, const size_t label)
+  {
+    auto& M = model_instances.at(label);
+    if(!M->complex_Hilbert) return qmatrix_blocks_T(*dynamic_pointer_cast<model_instance<double>>(M), spin_down);
+    return qmatrix_blocks_T(*dynamic_pointer_cast<model_instance<complex<double>>>(M), spin_down);
+  }
+
+
+  template<typename HilbertField>
+  vector<Q_matrix<HilbertField>> to_qmatrices(model_instance<HilbertField>& I, const vector<pair<vector<double>, vector<complex<double>>>>& Q, const string& which)
+  {
+    auto& group = *I.the_model->group;
+    vector<Q_matrix<HilbertField>> out(Q.size());
+    for(size_t r=0; r<Q.size(); r++){
+      size_t M = Q[r].first.size();
+      size_t L = (r < group.g) ? I.n_mixed*group.site_irrep_dim[r] : 0;
+      if(Q[r].second.size() != M*L) qcm_ED_throw("set_qmatrix(): the " + which + " amplitudes of block " + to_string(r)
+        + " have " + to_string(Q[r].second.size()) + " elements instead of " + to_string(M) + " x " + to_string(L));
+      matrix<HilbertField> v(L, M);
+      for(size_t i=0; i<M*L; i++){
+        if constexpr (std::is_same<HilbertField, double>::value){
+          if(abs(Q[r].second[i].imag()) > 1e-10) qcm_ED_throw("set_qmatrix(): complex amplitudes given to the real instance " + I.full_name());
+          v.v[i] = Q[r].second[i].real();
+        }
+        else v.v[i] = Q[r].second[i];
+      }
+      out[r] = Q_matrix<HilbertField>(Q[r].first, v);
+    }
+    return out;
+  }
+
+  void set_qmatrix(const size_t label, double energy, const vector<pair<vector<double>, vector<complex<double>>>>& Q,
+    const vector<pair<vector<double>, vector<complex<double>>>>& Q_down, const string& sec)
+  {
+    auto& M = model_instances.at(label);
+    if(!M->complex_Hilbert){
+      auto& I = *dynamic_pointer_cast<model_instance<double>>(M);
+      I.set_qmatrix(energy, to_qmatrices(I, Q, "spin-up"), to_qmatrices(I, Q_down, "spin-down"), sec);
+    }
+    else{
+      auto& I = *dynamic_pointer_cast<model_instance<complex<double>>>(M);
+      I.set_qmatrix(energy, to_qmatrices(I, Q, "spin-up"), to_qmatrices(I, Q_down, "spin-down"), sec);
+    }
+  }
+
+
+  tuple<vector<complex<double>>, vector<int>, int> symmetry_basis(const size_t label)
+  {
+    auto& M = model_instances.at(label);
+    auto& group = *M->the_model->group;
+    int n = group.n_sites;
+    vector<complex<double>> S(n*n);
+    for(int i=0; i<n; i++) for(int j=0; j<n; j++){
+      if(M->complex_Hilbert) S[i*n+j] = group.S(i,j);
+      else S[i*n+j] = group.S_real(i,j);
+    }
+    return {S, group.site_irrep_dim, (int)M->n_mixed};
+  }
+
+
   pair<vector<double>, vector<complex<double>>> hybridization(bool spin_down, const size_t label)
   {
     #ifdef QCM_DEBUG

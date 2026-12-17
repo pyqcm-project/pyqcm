@@ -38,6 +38,31 @@ np.set_printoptions(precision=6, linewidth=500, suppress=True, sign=" ")
 
 solver = None
 
+# Surrogate solvers (e.g. neural networks, see pyqcm.lehmann_net) that replace the ED of a cluster model:
+# cluster-model name -> object with a method inject(instance, sys) -> bool, which sets the Green function
+# of system sys of the lattice model instance (through qcm.set_qmatrix()) and returns True, or returns
+# False if it cannot (e.g. parameters outside its domain), in which case the ED is done as usual.
+surrogates = {}
+
+
+def set_surrogate(cluster_model, surrogate):
+    """
+    Replaces the exact diagonalization of a cluster model by a surrogate (e.g. a trained neural network,
+    see :class:`pyqcm.lehmann_net.LehmannSurrogate`) in all lattice model instances created afterwards.
+
+    :param cluster_model cluster_model: the cluster model (or its name)
+    :param surrogate: object with a method ``inject(instance, sys)`` (returns True if it has set the Green
+        function of system ``sys`` of ``instance``, False to fall back on ED). None removes the surrogate.
+    :returns: None
+    """
+    name = cluster_model if isinstance(cluster_model, str) else cluster_model.name
+    if surrogate is None:
+        surrogates.pop(name, None)
+    else:
+        if not callable(getattr(surrogate, 'inject', None)):
+            raise TypeError('the surrogate must have a method inject(instance, sys)')
+        surrogates[name] = surrogate
+
 # special wavevectors
 graphene_M = (2 / 3) * np.array((1, 0, 0))
 graphene_K = (2 / 3) * np.array([1, 1 / np.sqrt(3), 0])
@@ -298,6 +323,17 @@ class cluster_model:
 
         """
         return qcm.matrix_elements(self.name, op)
+
+    # -----------------------------------------------------------------------------------------------
+    def Hilbert_space_dimension(self, sec, exact=False):
+        """returns the dimension of the Hilbert space of the cluster model in a given sector
+
+        :param str sec: sector string (e.g. 'R0:N4:S0'), in the same format as in :func:`~pyqcm.lattice_model.set_target_sectors`
+        :param bool exact: if True, the basis of the sector is constructed, taking into account the symmetry group, and its exact dimension is returned (the basis is then kept in memory for later use by the solver). If False, the dimension of the sector without taking the symmetry group into account is divided by the order of the group (a rough estimate, cheap to compute).
+        :returns int: the dimension of the Hilbert space sector
+
+        """
+        return qcm.Hilbert_space_dimension(self.name, sec, exact)
 
     # -----------------------------------------------------------------------------------------------
     def new_model_instance(self, values, sec, label=0):
@@ -1206,6 +1242,8 @@ class model_instance:
         if solver != None:
             solver(self)
 
+        self._apply_surrogates()
+
         # bools to record tasks that risk being asked more than once
         self.averages_done = False
         self.hybrid_version = model.hybrid_version  # version of the external hybridization used by the props
@@ -1222,6 +1260,69 @@ class model_instance:
         """
         qcm.new_model_instance(self.label)
         self.is_complex = qcm.complex_HS(self.label)
+        self._apply_surrogates()
+
+    # -----------------------------------------------------------------------------------------------
+    def _apply_surrogates(self):
+        """
+        Sets the Green function of the systems whose cluster model has a surrogate (see set_surrogate()),
+        before any ED is done. Records in self.surrogate_used, for each system, whether the surrogate was used.
+        """
+        self.surrogate_used = [False] * self.model.nsys
+        if len(surrogates) == 0:
+            return
+        for s in range(self.model.nsys):
+            S = surrogates.get(self.model.systems[s].name)
+            if S is not None:
+                self.surrogate_used[s] = bool(S.inject(self, s))
+        if any(self.surrogate_used):
+            self.props['surrogate'] = ''.join('1' if x else '0' for x in self.surrogate_used)
+
+    # -----------------------------------------------------------------------------------------------
+    def qmatrix_blocks(self, sys=0, spin_down=False):
+        """
+        Returns the Lehmann representation of the Green function in the basis of symmetric orbitals, i.e.,
+        one block per irreducible representation of the cluster symmetry group.
+
+        :param int sys: label of the system (0-based)
+        :param bool spin_down: if True, the spin-down part (only when spin up and down are distinct)
+        :returns: list, for each irreducible representation r, of (W, Q): the M_r poles and the M_r x L_r
+            amplitudes, with G_r[a,b](z) = sum_n Q[n,a] conj(Q[n,b]) / (z - W[n]). The transformation to the
+            site basis is given by :meth:`symmetry_basis`.
+        """
+        return qcm.qmatrix_blocks(self.label * self.model.nsys + sys, spin_down)
+
+    # -----------------------------------------------------------------------------------------------
+    def symmetry_basis(self, sys=0):
+        """
+        Returns the transformation between symmetric orbitals and cluster sites.
+
+        :param int sys: label of the system (0-based)
+        :returns: (S, dims, n_mixed): S[i,a] is the component on site a of symmetric orbital i (the symmetric
+            orbitals of irrep r are i = sum(dims[:r]) ... sum(dims[:r+1])-1); dims[r] is the number of symmetric
+            orbitals in irrep r; n_mixed is the number of Nambu/spin components (the Green function has dimension
+            n_mixed x number of sites, the components being stacked as blocks of all sites)
+        """
+        return qcm.symmetry_basis(self.label * self.model.nsys + sys)
+
+    # -----------------------------------------------------------------------------------------------
+    def set_qmatrix(self, energy, Q, Q_down=None, sys=0, sector=''):
+        """
+        Sets the Green function of a system from an externally computed Lehmann representation (in the basis
+        of symmetric orbitals, same format as :meth:`qmatrix_blocks`) and its ground state energy, instead of
+        solving it by ED. Must be called before anything triggers the ED of that system. Afterwards, Green
+        functions, self-energies, CDMFT, averages of one-body operators and the ground state energy are
+        available, but not quantities that require the wavefunction (e.g. averages of interactions).
+
+        :param float energy: ground state energy of the cluster
+        :param Q: list, for each irrep, of (W, Q) (poles (M_r,), amplitudes (M_r, L_r))
+        :param Q_down: same for the spin-down part (only when spin up and down are distinct)
+        :param int sys: label of the system (0-based)
+        :param str sector: sector of the ground state (for information only)
+        :returns: None
+        """
+        f = lambda B: [(np.asarray(w, dtype=float).tolist(), np.asarray(q, dtype=complex).ravel().tolist()) for w, q in B]
+        qcm.set_qmatrix(self.label * self.model.nsys + sys, float(energy), f(Q), f(Q_down) if Q_down is not None else [], sector)
 
     # -----------------------------------------------------------------------------------------------
     def susceptibility_poles(self, op_name, clus=0):
@@ -1770,17 +1871,7 @@ class model_instance:
         GS = qcm.ground_state(self.label)
 
         for s in range(self.model.nsys):
-            ave = self.cluster_averages(s)
-            for x in ave:
-                if "@" in x:
-                    continue
-                self.props["{:s}_{:d}_ave".format(x, s + 1)] = ave[x][0]
-            if var:
-                for x in ave:
-                    if "@" in x:
-                        continue
-                    self.props["{:s}_{:d}_var".format(x, s + 1)] = ave[x][1]
-
+            self.cluster_averages(s, var=var)  # also stores the averages in self.props
             self.props["E0_{:d}".format(s + 1)] = GS[s][0]
             self.props["sector_{:d}".format(s + 1)] = GS[s][1]
             self.props["n_{:d}".format(s + 1)] = self.Green_function_density(s)
@@ -1792,11 +1883,15 @@ class model_instance:
         return GS
 
     # -----------------------------------------------------------------------------------------------
-    def cluster_averages(self, sys=0, pr=False):
+    def cluster_averages(self, sys=0, pr=False, var=False):
         """
         Computes the average and variance of all operators of the cluster model in the cluster ground state.
+        The averages are also stored in the instance's properties (hence written by write_summary())
+        as '<op>_<sys>_ave' (and the variances as '<op>_<sys>_var' if var is True), sys starting at 1.
 
         :param int sys: label of the system
+        :param bool pr: if True, prints the result on the screen
+        :param bool var: if True, also stores the variances in the instance's properties
         :returns: a dict str : (float, float) with the averages and variances as a function of operator name
 
         """
@@ -1806,6 +1901,13 @@ class model_instance:
         res = [key for key, val in ave.items() if s in key]
         for x in res:
             ave[x[0 : -len(s)]] = ave[x]
+
+        for x in ave:
+            if "@" in x:
+                continue
+            self.props["{:s}_{:d}_ave".format(x, sys + 1)] = ave[x][0]
+            if var:
+                self.props["{:s}_{:d}_var".format(x, sys + 1)] = ave[x][1]
 
         if pr:
             print(
@@ -2587,6 +2689,34 @@ def set_global_parameter(name, value=None):
         return qcm.set_global_parameter(name)
     else:
         return qcm.set_global_parameter(name, value)
+
+
+# ---------------------------------------------------------------------------------------------------
+def Hilbert_space_dimension(L, N=None, S=None):
+    """
+    Dimension of a Hilbert space sector of L orbitals (each with spin up and down), without symmetry.
+
+    :param int L: number of orbitals (cluster sites + bath orbitals)
+    :param int N: number of particles; None if the particle number is not conserved
+    :param int S: spin projection, as in sector strings, i.e. S = N_up - N_down = 2 S_z; None if not conserved
+    :returns int: the dimension of the sector. If neither N nor S is conserved, only the parity of the particle number is, and the dimension of one parity sector (2^(2L-1)) is returned.
+
+    """
+    from math import comb as _comb
+
+    def comb(n, k):
+        return _comb(n, k) if 0 <= k <= n else 0
+
+    if N is not None and S is not None:
+        if (N + S) % 2:
+            raise ValueError("N={:d} and S={:d} must have the same parity".format(N, S))
+        return comb(L, (N + S) // 2) * comb(L, (N - S) // 2)
+    elif N is not None:
+        return comb(2 * L, N)
+    elif S is not None:
+        return comb(2 * L, L + S)  # = sum over N_up of C(L, N_up) C(L, N_up - S)
+    else:
+        return 2 ** (2 * L - 1)
 
 
 # ---------------------------------------------------------------------------------------------------

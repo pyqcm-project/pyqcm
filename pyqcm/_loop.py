@@ -216,7 +216,12 @@ def controlled_loop(self, task, varia=None, loop_param=None, loop_range=None, co
 
 		except Exception as E:
 			if loop_counter == 0 or not retry:
-				raise ValueError('Out of bound on starting values in controlled_loop(), aborting') from E
+				causes = []
+				C = E
+				while C is not None:
+					causes.append('{:s}: {}'.format(type(C).__name__, C))
+					C = C.__cause__
+				raise pyqcm.SolverError('controlled_loop() aborted at loop index {:d} ({:s} = {:1.4f}). Cause: {:s}'.format(loop_counter + 1, loop_param, prm[0], ' <- '.join(causes))) from E
 			else:
 				try_again = True
 			
@@ -382,9 +387,15 @@ def controlled_fade(self, task, P, n, C, file='fade.tsv', tol=1e-4, method='Broy
 		except (IndexError, TypeError):
 			alpha = 0.0
 		if method == 'Broyden' : 
-			X = pyqcm.broyden(F, x0, iJ0 = alpha, xtol=tol, maxiter=maxiter)
+			try:
+				X = pyqcm.broyden(F, x0, iJ0 = alpha, xtol=tol, maxiter=maxiter)
+			except pyqcm.TooManyIterationsError as E:
+				raise pyqcm.SolverError('Failure of the Broyden method in controlled_fade') from E
 		elif method == 'fixed_point' : 
-			X = pyqcm.fixed_point_iteration(F, x0, xtol=tol, maxiter=maxiter,  alpha = alpha, eps_algo=eps_algo)
+			try:
+				X = pyqcm.fixed_point_iteration(F, x0, xtol=tol, maxiter=maxiter, damping=alpha, eps_algo=eps_algo)
+			except pyqcm.TooManyIterationsError as E:
+				raise pyqcm.SolverError('Failure of the fixed-point method in controlled_fade') from E
 		elif nconstr==1 and method in methods1D:
 			sol = root_scalar(F, method=method, bracket=bracket, fprime=None, fprime2=None, x0=x0, x1=None, xtol=tol, maxiter=None, options=None)
 			if sol.converged is False:
@@ -455,12 +466,15 @@ def Hartree_procedure(self, task, couplings, maxiter=32, iteration='fixed_point'
 		return hartree_converged
 	
 	niter = 0
-	if iteration == 'broyden' or iteration == 'Broyden':
-		hartree_params, niter, alpha = pyqcm.broyden(F, X, iJ0 = alpha, maxiter=maxiter, convergence_test=G)
-	elif iteration == 'fixed_point':
-		hartree_params, niter = pyqcm.fixed_point_iteration(F, X, xtol=1e-6, convergence_test=G, maxiter=maxiter, damping=alpha, eps_algo=eps_algo)
-	else:
-		raise ValueError('type of iteration unknown in call to Hartree_procedure(...)')
+	try:
+		if iteration == 'broyden' or iteration == 'Broyden':
+			hartree_params, niter, alpha = pyqcm.broyden(F, X, iJ0 = alpha, maxiter=maxiter, convergence_test=G)
+		elif iteration == 'fixed_point':
+			hartree_params, niter = pyqcm.fixed_point_iteration(F, X, xtol=1e-6, convergence_test=G, maxiter=maxiter, damping=alpha, eps_algo=eps_algo)
+		else:
+			raise ValueError('type of iteration unknown in call to Hartree_procedure(...)')
+	except pyqcm.TooManyIterationsError as E:
+		raise pyqcm.SolverError('Failure of the Hartree procedure ({:s})'.format(iteration)) from E
 
 	I = pyqcm.model_instance(self)
 	I.props['method'] = iteration
