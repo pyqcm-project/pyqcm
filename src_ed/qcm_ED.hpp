@@ -309,6 +309,27 @@ namespace ED{
 
 
   /**
+   returns the Lehmann representation of the Green function in the basis of symmetric orbitals:
+   for each irreducible representation r, the poles and the amplitudes (column-ordered matrix
+   of dimension n_mixed*site_irrep_dim[r] x number of poles)
+   */
+  vector<pair<vector<double>, vector<complex<double>>>> qmatrix_blocks(bool spin_down, const size_t label);
+
+  /**
+   sets the Lehmann representation of the Green function of an instance (in the basis of symmetric
+   orbitals, same format as qmatrix_blocks()) and its ground state energy, instead of solving it by ED
+   */
+  void set_qmatrix(const size_t label, double energy, const vector<pair<vector<double>, vector<complex<double>>>>& Q,
+    const vector<pair<vector<double>, vector<complex<double>>>>& Q_down, const string& sec);
+
+  /**
+   returns the matrix S (row-ordered n_sites x n_sites, rows = symmetric orbitals, columns = sites) that
+   transforms symmetric orbitals into site orbitals, the number of symmetric orbitals in each irrep and n_mixed
+   */
+  tuple<vector<complex<double>>, vector<int>, int> symmetry_basis(const size_t label);
+
+
+  /**
    returns the Lehman representation of the hybridization function
    spin_down : true if we want the spin-down sector (if the mixing=4)
    label : label of the model instance (in case there are many)

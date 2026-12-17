@@ -538,6 +538,84 @@ namespace ED{
   }
 
   
+  template<typename HilbertField>
+  vector<pair<vector<double>, vector<complex<double>>>> qmatrix_blocks_T(model_instance<HilbertField>& I, bool spin_down)
+  {
+    auto Q = I.qmatrix_blocks(spin_down);
+    vector<pair<vector<double>, vector<complex<double>>>> out(Q.size());
+    for(size_t r=0; r<Q.size(); r++){
+      size_t M = Q[r].e.size();
+      size_t L = Q[r].L;
+      if(M and (Q[r].v.r != L or Q[r].v.c < M))
+        qcm_ED_throw("qmatrix_blocks(): inconsistent dimensions in block " + to_string(r) + ": L = " + to_string(L)
+          + ", M = " + to_string(M) + ", v is " + to_string(Q[r].v.r) + " x " + to_string(Q[r].v.c));
+      vector<complex<double>> v(M*L);
+      for(size_t j=0; j<M; j++) for(size_t i=0; i<L; i++) v[i+j*L] = Q[r].v(i,j);
+      out[r] = {Q[r].e, v};
+    }
+    return out;
+  }
+
+  vector<pair<vector<double>, vector<complex<double>>>> qmatrix_blocks(bool spin_down, const size_t label)
+  {
+    auto& M = model_instances.at(label);
+    if(!M->complex_Hilbert) return qmatrix_blocks_T(*dynamic_pointer_cast<model_instance<double>>(M), spin_down);
+    return qmatrix_blocks_T(*dynamic_pointer_cast<model_instance<complex<double>>>(M), spin_down);
+  }
+
+
+  template<typename HilbertField>
+  vector<Q_matrix<HilbertField>> to_qmatrices(model_instance<HilbertField>& I, const vector<pair<vector<double>, vector<complex<double>>>>& Q, const string& which)
+  {
+    auto& group = *I.the_model->group;
+    vector<Q_matrix<HilbertField>> out(Q.size());
+    for(size_t r=0; r<Q.size(); r++){
+      size_t M = Q[r].first.size();
+      size_t L = (r < group.g) ? I.n_mixed*group.site_irrep_dim[r] : 0;
+      if(Q[r].second.size() != M*L) qcm_ED_throw("set_qmatrix(): the " + which + " amplitudes of block " + to_string(r)
+        + " have " + to_string(Q[r].second.size()) + " elements instead of " + to_string(M) + " x " + to_string(L));
+      matrix<HilbertField> v(L, M);
+      for(size_t i=0; i<M*L; i++){
+        if constexpr (std::is_same<HilbertField, double>::value){
+          if(abs(Q[r].second[i].imag()) > 1e-10) qcm_ED_throw("set_qmatrix(): complex amplitudes given to the real instance " + I.full_name());
+          v.v[i] = Q[r].second[i].real();
+        }
+        else v.v[i] = Q[r].second[i];
+      }
+      out[r] = Q_matrix<HilbertField>(Q[r].first, v);
+    }
+    return out;
+  }
+
+  void set_qmatrix(const size_t label, double energy, const vector<pair<vector<double>, vector<complex<double>>>>& Q,
+    const vector<pair<vector<double>, vector<complex<double>>>>& Q_down, const string& sec)
+  {
+    auto& M = model_instances.at(label);
+    if(!M->complex_Hilbert){
+      auto& I = *dynamic_pointer_cast<model_instance<double>>(M);
+      I.set_qmatrix(energy, to_qmatrices(I, Q, "spin-up"), to_qmatrices(I, Q_down, "spin-down"), sec);
+    }
+    else{
+      auto& I = *dynamic_pointer_cast<model_instance<complex<double>>>(M);
+      I.set_qmatrix(energy, to_qmatrices(I, Q, "spin-up"), to_qmatrices(I, Q_down, "spin-down"), sec);
+    }
+  }
+
+
+  tuple<vector<complex<double>>, vector<int>, int> symmetry_basis(const size_t label)
+  {
+    auto& M = model_instances.at(label);
+    auto& group = *M->the_model->group;
+    int n = group.n_sites;
+    vector<complex<double>> S(n*n);
+    for(int i=0; i<n; i++) for(int j=0; j<n; j++){
+      if(M->complex_Hilbert) S[i*n+j] = group.S(i,j);
+      else S[i*n+j] = group.S_real(i,j);
+    }
+    return {S, group.site_irrep_dim, (int)M->n_mixed};
+  }
+
+
   pair<vector<double>, vector<complex<double>>> hybridization(bool spin_down, const size_t label)
   {
     #ifdef QCM_DEBUG

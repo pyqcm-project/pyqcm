@@ -102,6 +102,8 @@ struct model_instance : model_instance_base
   void read_hdf5(H5::Group& grp)  override;
   double tr_sigma_inf() override;
   pair<vector<double>, vector<complex<double>>> qmatrix(bool spin_down);
+  vector<Q_matrix<HilbertField>> qmatrix_blocks(bool spin_down);
+  void set_qmatrix(double energy, const vector<Q_matrix<HilbertField>>& Q, const vector<Q_matrix<HilbertField>>& Q_down, const string& sec = "");
   pair<vector<double>, vector<complex<double>>> hybridization(bool spin_down);
   void print_wavefunction(ostream& fout) override;
   pair<matrix<Complex>, vector<uint64_t>>  density_matrix_mixed(vector<int> sites) override;
@@ -1524,8 +1526,8 @@ pair<vector<double>, vector<complex<double>>> model_instance<HilbertField>::qmat
       shared_ptr<Green_function_set> gf;
       if(spin_down) gf = s->gf_down;
       else gf = s->gf;
+      // the Q-matrices of each state already include the factor sqrt(weight) (see build_qmatrix())
       auto Q = dynamic_pointer_cast<Q_matrix_set<HilbertField>>(gf)->consolidated_qmatrix();
-      Q.v.v *= sqrt(s->weight);
       QQ.append(Q);
     }
     return {QQ.e, to_complex(QQ.v.v)};
@@ -1537,6 +1539,95 @@ pair<vector<double>, vector<complex<double>>> model_instance<HilbertField>::qmat
     auto Q = dynamic_pointer_cast<Q_matrix_set<HilbertField>>(gf)->consolidated_qmatrix();
     return {Q.e, to_complex(Q.v.v)};
   }
+}
+
+
+/**
+ Lehmann representation of the Green function in the basis of symmetric orbitals: one Q-matrix
+ per irreducible representation r of the cluster symmetry group, of dimension
+ n_mixed*site_irrep_dim[r] x (number of poles). The Q-matrices of the different states of a mixed
+ state (each already multiplied by sqrt(weight)) are concatenated.
+ @param spin_down  true for the spin-down part (mixing with separate up and down spins)
+ */
+template<typename HilbertField>
+vector<Q_matrix<HilbertField>> model_instance<HilbertField>::qmatrix_blocks(bool spin_down)
+{
+  if(GF_solver != GF_format_BL) qcm_ED_throw("Green function format is not Lehmann! Cannot output the Q matrix.");
+  if(spin_down and !(mixing&HS_mixing::up_down)) qcm_ED_throw("spin_down=True impossible with Hilbert space mixing "+to_string(mixing));
+  if(!gf_solved) Green_function_solve();
+  int g = the_model->group->g;
+  vector<Q_matrix<HilbertField>> Q(g);
+  for(int r=0; r<g; r++) Q[r] = Q_matrix<HilbertField>(n_mixed*the_model->group->site_irrep_dim[r], 0);
+  for(auto& s : states){
+    auto gf = dynamic_pointer_cast<Q_matrix_set<HilbertField>>(spin_down ? s->gf_down : s->gf);
+    if(gf == nullptr) qcm_ED_throw("instance " + full_name() + " has no Lehmann representation");
+    for(int r=0; r<g; r++) if(gf->q[r].M > 0) Q[r].append(gf->q[r]);
+  }
+  return Q;
+}
+
+
+/**
+ Sets the Green function of the instance from an externally computed Lehmann representation
+ (e.g. from a neural-network surrogate), in the basis of symmetric orbitals, instead of solving
+ it by ED. The instance then behaves like an instance read from a file (gf_read = true): Green
+ functions, self-energies, averages of one-body operators and the ground state energy are
+ available, but not quantities that require the wavefunction.
+ @param energy  ground state energy
+ @param Q       one Q-matrix per irreducible representation (dimension n_mixed*site_irrep_dim[r] x M_r)
+ @param Q_down  same, for the spin-down part (only if mixing has separate up and down spins; empty otherwise)
+ @param sec     sector of the ground state (for information only). If empty, the target sector if there is only one
+ */
+template<typename HilbertField>
+void model_instance<HilbertField>::set_qmatrix(double energy, const vector<Q_matrix<HilbertField>>& Q, const vector<Q_matrix<HilbertField>>& Q_down, const string& sec)
+{
+  auto& group = *the_model->group;
+  bool ud = mixing&HS_mixing::up_down;
+  if(ud and Q_down.size() == 0) qcm_ED_throw("set_qmatrix(): instance " + full_name() + " requires a spin-down Lehmann representation (mixing " + to_string(mixing) + ")");
+  if(!ud and Q_down.size() > 0) qcm_ED_throw("set_qmatrix(): instance " + full_name() + " has no separate spin-down Green function (mixing " + to_string(mixing) + ")");
+  auto check = [&](const vector<Q_matrix<HilbertField>>& q, const string& which){
+    if(q.size() != group.g) qcm_ED_throw("set_qmatrix(): " + to_string(q.size()) + " " + which + " blocks given, the symmetry group has " + to_string(group.g) + " irreducible representations");
+    for(int r=0; r<group.g; r++){
+      size_t Lr = n_mixed*group.site_irrep_dim[r];
+      if(q[r].M > 0 and q[r].L != Lr) qcm_ED_throw("set_qmatrix(): " + which + " block " + to_string(r) + " has dimension " + to_string(q[r].L) + " instead of " + to_string(Lr));
+      if(q[r].M == 0 and Lr > 0) qcm_ED_throw("set_qmatrix(): " + which + " block " + to_string(r) + " has no poles");
+    }
+  };
+  check(Q, "spin-up");
+  if(ud) check(Q_down, "spin-down");
+
+  clear_states();
+  states.clear();
+  look_up_table.clear();
+  look_up_table_down.clear();
+  averages.clear();
+
+  auto S = make_shared<state<HilbertField>>();
+  if(sec.size()) S->sec = sector(sec);
+  else if(target_sectors.size() == 1) S->sec = *target_sectors.begin();
+  S->energy = energy;
+  S->weight = 1.0;
+  auto Qset = make_shared<Q_matrix_set<HilbertField>>(the_model->group, mixing);
+  Qset->q = Q;
+  S->gf = Qset;
+  if(ud){
+    auto Qset_down = make_shared<Q_matrix_set<HilbertField>>(the_model->group, mixing);
+    Qset_down->q = Q_down;
+    S->gf_down = Qset_down;
+  }
+  states.insert(S);
+
+  GS_energy = energy;
+  E0 = energy;
+  GF_solver = GF_format_BL;
+  is_correlated = true;
+  M.set_size(dim_GF);
+  if(ud) M_down.set_size(dim_GF);
+  Green_function_average();
+  Green_function_density();
+  gf_read   = true;
+  gf_solved = true;
+  gs_solved = false; // low_energy_states() will then compute the averages of the one-body operators from M
 }
 
 

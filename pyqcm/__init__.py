@@ -38,6 +38,31 @@ np.set_printoptions(precision=6, linewidth=500, suppress=True, sign=" ")
 
 solver = None
 
+# Surrogate solvers (e.g. neural networks, see pyqcm.lehmann_net) that replace the ED of a cluster model:
+# cluster-model name -> object with a method inject(instance, sys) -> bool, which sets the Green function
+# of system sys of the lattice model instance (through qcm.set_qmatrix()) and returns True, or returns
+# False if it cannot (e.g. parameters outside its domain), in which case the ED is done as usual.
+surrogates = {}
+
+
+def set_surrogate(cluster_model, surrogate):
+    """
+    Replaces the exact diagonalization of a cluster model by a surrogate (e.g. a trained neural network,
+    see :class:`pyqcm.lehmann_net.LehmannSurrogate`) in all lattice model instances created afterwards.
+
+    :param cluster_model cluster_model: the cluster model (or its name)
+    :param surrogate: object with a method ``inject(instance, sys)`` (returns True if it has set the Green
+        function of system ``sys`` of ``instance``, False to fall back on ED). None removes the surrogate.
+    :returns: None
+    """
+    name = cluster_model if isinstance(cluster_model, str) else cluster_model.name
+    if surrogate is None:
+        surrogates.pop(name, None)
+    else:
+        if not callable(getattr(surrogate, 'inject', None)):
+            raise TypeError('the surrogate must have a method inject(instance, sys)')
+        surrogates[name] = surrogate
+
 # special wavevectors
 graphene_M = (2 / 3) * np.array((1, 0, 0))
 graphene_K = (2 / 3) * np.array([1, 1 / np.sqrt(3), 0])
@@ -1217,6 +1242,8 @@ class model_instance:
         if solver != None:
             solver(self)
 
+        self._apply_surrogates()
+
         # bools to record tasks that risk being asked more than once
         self.averages_done = False
         self.hybrid_version = model.hybrid_version  # version of the external hybridization used by the props
@@ -1233,6 +1260,69 @@ class model_instance:
         """
         qcm.new_model_instance(self.label)
         self.is_complex = qcm.complex_HS(self.label)
+        self._apply_surrogates()
+
+    # -----------------------------------------------------------------------------------------------
+    def _apply_surrogates(self):
+        """
+        Sets the Green function of the systems whose cluster model has a surrogate (see set_surrogate()),
+        before any ED is done. Records in self.surrogate_used, for each system, whether the surrogate was used.
+        """
+        self.surrogate_used = [False] * self.model.nsys
+        if len(surrogates) == 0:
+            return
+        for s in range(self.model.nsys):
+            S = surrogates.get(self.model.systems[s].name)
+            if S is not None:
+                self.surrogate_used[s] = bool(S.inject(self, s))
+        if any(self.surrogate_used):
+            self.props['surrogate'] = ''.join('1' if x else '0' for x in self.surrogate_used)
+
+    # -----------------------------------------------------------------------------------------------
+    def qmatrix_blocks(self, sys=0, spin_down=False):
+        """
+        Returns the Lehmann representation of the Green function in the basis of symmetric orbitals, i.e.,
+        one block per irreducible representation of the cluster symmetry group.
+
+        :param int sys: label of the system (0-based)
+        :param bool spin_down: if True, the spin-down part (only when spin up and down are distinct)
+        :returns: list, for each irreducible representation r, of (W, Q): the M_r poles and the M_r x L_r
+            amplitudes, with G_r[a,b](z) = sum_n Q[n,a] conj(Q[n,b]) / (z - W[n]). The transformation to the
+            site basis is given by :meth:`symmetry_basis`.
+        """
+        return qcm.qmatrix_blocks(self.label * self.model.nsys + sys, spin_down)
+
+    # -----------------------------------------------------------------------------------------------
+    def symmetry_basis(self, sys=0):
+        """
+        Returns the transformation between symmetric orbitals and cluster sites.
+
+        :param int sys: label of the system (0-based)
+        :returns: (S, dims, n_mixed): S[i,a] is the component on site a of symmetric orbital i (the symmetric
+            orbitals of irrep r are i = sum(dims[:r]) ... sum(dims[:r+1])-1); dims[r] is the number of symmetric
+            orbitals in irrep r; n_mixed is the number of Nambu/spin components (the Green function has dimension
+            n_mixed x number of sites, the components being stacked as blocks of all sites)
+        """
+        return qcm.symmetry_basis(self.label * self.model.nsys + sys)
+
+    # -----------------------------------------------------------------------------------------------
+    def set_qmatrix(self, energy, Q, Q_down=None, sys=0, sector=''):
+        """
+        Sets the Green function of a system from an externally computed Lehmann representation (in the basis
+        of symmetric orbitals, same format as :meth:`qmatrix_blocks`) and its ground state energy, instead of
+        solving it by ED. Must be called before anything triggers the ED of that system. Afterwards, Green
+        functions, self-energies, CDMFT, averages of one-body operators and the ground state energy are
+        available, but not quantities that require the wavefunction (e.g. averages of interactions).
+
+        :param float energy: ground state energy of the cluster
+        :param Q: list, for each irrep, of (W, Q) (poles (M_r,), amplitudes (M_r, L_r))
+        :param Q_down: same for the spin-down part (only when spin up and down are distinct)
+        :param int sys: label of the system (0-based)
+        :param str sector: sector of the ground state (for information only)
+        :returns: None
+        """
+        f = lambda B: [(np.asarray(w, dtype=float).tolist(), np.asarray(q, dtype=complex).ravel().tolist()) for w, q in B]
+        qcm.set_qmatrix(self.label * self.model.nsys + sys, float(energy), f(Q), f(Q_down) if Q_down is not None else [], sector)
 
     # -----------------------------------------------------------------------------------------------
     def susceptibility_poles(self, op_name, clus=0):
